@@ -1,0 +1,46 @@
+name: Refresh geodata pins
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pin-refresh
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Refresh pins.mk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/pin-geodata.py
+      - name: Verify pin invariants
+        run: |
+          set -eu
+          ! grep -q 'releases/latest' Makefile pins.mk
+          ! grep -R 'releases/latest/download' --exclude-dir=.git --exclude-dir=.github .
+          grep -Eq '^GEO_TAG:=[0-9]{12}$' pins.mk
+          grep -Eq '^GEOIP_SHA256:=[0-9a-f]{64}$' pins.mk
+          grep -Eq '^GEOSITE_SHA256:=[0-9a-f]{64}$' pins.mk
+      - name: Commit if changed
+        run: |
+          set -eu
+          if git diff --quiet -- pins.mk; then echo "pins unchanged"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- pins.mk
+          git commit -m "chore: 刷新 geodata 规则 pin"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:"$GITHUB_REF_NAME"; then exit 0; fi
+            git pull --rebase --autostash origin "$GITHUB_REF_NAME"
+          done
+          echo "could not push refreshed pins after 3 attempts" >&2
+          exit 1
